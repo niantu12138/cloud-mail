@@ -26,6 +26,6 @@ pnpm --dir mail-worker build
 
 - [本地开发与测试](docs/本地开发指南.md)
 - [数据库和收件索引](docs/数据库说明.md)
-- [发布检查与基准版本](docs/部署指南.md)
+- [生产配置、发布检查与基准版本](docs/部署指南.md)（仅离线生成配置，未添加自动发布流程）
 
 保留上游 [Cloud Mail](https://github.com/maillab/cloud-mail) 的 [MIT 许可证](LICENSE)。

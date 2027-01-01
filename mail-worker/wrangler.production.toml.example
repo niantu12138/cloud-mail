@@ -1,0 +1,37 @@
+# Production reference only. Replace the five placeholders before use.
+# Runtime variables and secrets stay in Cloudflare. Build the frontend first.
+name = "cloud-mail"
+account_id = "__ACCOUNT_ID__"
+main = "src/index.js"
+compatibility_date = "2025-06-04"
+keep_vars = true
+workers_dev = true
+preview_urls = true
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "db"
+database_name = "__D1_NAME__"
+database_id = "__D1_ID__"
+
+[[kv_namespaces]]
+binding = "kv"
+id = "__KV_ID__"
+
+[ai]
+binding = "ai"
+
+[assets]
+binding = "assets"
+directory = "./dist"
+not_found_handling = "single-page-application"
+run_worker_first = true
+
+[triggers]
+crons = ["0 * * * *"]
+
+[[routes]]
+pattern = "__CUSTOM_DOMAIN__"
+custom_domain = true
