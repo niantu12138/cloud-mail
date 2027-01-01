@@ -1,20 +1,18 @@
-import { env, createExecutionContext, waitOnExecutionContext, SELF } from 'cloudflare:test';
-import { describe, it, expect } from 'vitest';
-import worker from '../src';
+import { describe, expect, it, vi } from 'vitest';
+import worker from '../src/index.js';
 
-describe('Hello World worker', () => {
-	it('responds with Hello World! (unit style)', async () => {
-		const request = new Request('http://example.com');
-		// Create an empty context to pass to `worker.fetch()`.
-		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
-		// Wait for all `Promise`s passed to `ctx.waitUntil()` to settle before running test assertions
-		await waitOnExecutionContext(ctx);
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
-	});
+describe('Worker routing with local bindings', () => {
+  it('forwards a frontend request to the asset binding', async () => {
+    const request = new Request('https://unit.test/inbox');
+    const assets = { fetch: vi.fn(async () => new Response('local UI')) };
+    const response = await worker.fetch(request, { assets }, {});
+    expect(assets.fetch).toHaveBeenCalledWith(request);
+    expect(await response.text()).toBe('local UI');
+  });
 
-	it('responds with Hello World! (integration style)', async () => {
-		const response = await SELF.fetch('http://example.com');
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
-	});
+  it('rejects an invalid initialization key before accessing storage', async () => {
+    const request = new Request('https://unit.test/api/init/invalid');
+    const response = await worker.fetch(request, { jwt_secret: 'unit-test-only' }, {});
+    expect(await response.text()).toContain('JWT secret mismatch');
+  });
 });

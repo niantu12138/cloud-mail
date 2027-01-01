@@ -1,8 +1,11 @@
 import http from '@/axios/index.js';
 
-export function emailList(accountId, allReceive, emailId, timeSort, size, type, full, searchParams = {}) {
-    const {type: searchType, text, startDate, endDate} = searchParams
-    return http.get('/email/list', {params: {accountId, allReceive, emailId, timeSort, size, type, full, searchType, text, startDate, endDate}})
+export function emailList(accountId, allReceive, emailId, timeSort, size, type, full) {
+    return http.get('/email/list', {
+        params: {accountId, allReceive, emailId, timeSort, size, type, full},
+        cancelKey: 'mail-list',
+        debounceMs: emailId ? 0 : 250
+    })
 }
 
 export function emailDelete(emailIds) {
@@ -10,7 +13,12 @@ export function emailDelete(emailIds) {
 }
 
 export function emailLatest(emailId, accountId, allReceive) {
-    return http.get('/email/latest', {params: {emailId, accountId, allReceive}, noMsg: true, timeout: 35 * 1000})
+    return http.get('/email/latest', {
+        params: {emailId, accountId, allReceive},
+        noMsg: true,
+        timeout: 35 * 1000,
+        cancelKey: 'mail-latest'
+    })
 }
 
 export function emailRead(emailIds) {

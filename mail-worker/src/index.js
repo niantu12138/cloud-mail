@@ -3,13 +3,19 @@ import { email } from './email/email';
 import userService from './service/user-service';
 import verifyRecordService from './service/verify-record-service';
 import emailService from './service/email-service';
-import r2Service from './service/r2-service';
+import kvObjService from './service/kv-obj-service';
 import oauthService from './service/oauth-service';
 import analysisService from './service/analysis-service';
+import publicInboxService from './service/public-inbox-service';
 export default {
 	 async fetch(req, env, ctx) {
 
 		const url = new URL(req.url)
+		if (url.pathname.startsWith('/mail/')) {
+			const html = await publicInboxService.renderPage({ env }, url.pathname.substring('/mail/'.length));
+			if (!html) return new Response('链接不存在或已失效', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+			return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' } });
+		}
 
 		if (url.pathname.startsWith('/api/')) {
 			url.pathname = url.pathname.replace('/api', '')
@@ -17,15 +23,8 @@ export default {
 			return app.fetch(req, env, ctx);
 		}
 
-		if (url.pathname.startsWith('/oss/')) {
-			const key = url.pathname.slice('/oss/'.length);
-			const resp = await r2Service.toObjResp({ env }, key);
-			return resp || new Response('Not Found', { status: 404 });
-		}
-
 		 if (['/static/','/attachments/'].some(p => url.pathname.startsWith(p))) {
-			 const resp = await r2Service.toObjResp({ env }, url.pathname.substring(1));
-			 return resp || new Response('Not Found', { status: 404 });
+			 return await kvObjService.toObjResp( { env }, url.pathname.substring(1));
 		 }
 
 		return env.assets.fetch(req);

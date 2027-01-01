@@ -32,14 +32,42 @@ const dbInit = {
 		await this.v3_1DB(c);
 		await this.v3_2DB(c);
 		await this.v3_3DB(c);
-		await this.v3_4DB(c);
+		await this.publicInboxDB(c);
 		await settingService.refresh(c);
 		return c.text('success');
 	},
 
-	async v3_4DB(c) {
+	async publicInboxDB(c) {
+		await c.env.db.batch([
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS public_inbox_link (
+				alias TEXT PRIMARY KEY COLLATE NOCASE,
+				token TEXT,
+				token_hash TEXT NOT NULL UNIQUE,
+				created_at TEXT NOT NULL,
+				last_access_at TEXT,
+				indexed_at TEXT
+			)`),
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_public_inbox_link_token ON public_inbox_link(token_hash)`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS public_inbox_message (
+				alias TEXT NOT NULL COLLATE NOCASE,
+				email_id INTEGER NOT NULL,
+				PRIMARY KEY (alias, email_id)
+			) WITHOUT ROWID`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS email_recipient_index (
+				recipient TEXT NOT NULL COLLATE NOCASE,
+				email_id INTEGER NOT NULL,
+				PRIMARY KEY (recipient, email_id)
+			) WITHOUT ROWID`),
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_public_inbox_to_email
+				ON email(to_email COLLATE NOCASE, type, is_del, email_id DESC)`)
+		]);
 		try {
-			await c.env.db.prepare(`ALTER TABLE email ADD COLUMN sender_email TEXT NOT NULL DEFAULT '';`).run();
+			await c.env.db.prepare(`ALTER TABLE public_inbox_link ADD COLUMN indexed_at TEXT`).run();
+		} catch (e) {
+			console.warn(`跳过字段：${e.message}`);
+		}
+		try {
+			await c.env.db.prepare(`ALTER TABLE public_inbox_link ADD COLUMN token TEXT`).run();
 		} catch (e) {
 			console.warn(`跳过字段：${e.message}`);
 		}
@@ -94,7 +122,6 @@ const dbInit = {
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_name_nocase ON email(name COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_subject_nocase ON email(subject COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_user_email_nocase ON user(email COLLATE NOCASE)`),
-				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_to_email_nocase ON email(to_email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_send_email_nocase ON email(send_email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_noone_id ON email(email_id) WHERE status = 7`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_type_id ON email(type, email_id)`),
@@ -298,8 +325,7 @@ const dbInit = {
 			`ALTER TABLE setting ADD COLUMN notice_width INTEGER NOT NULL DEFAULT 340;`,
 			`ALTER TABLE setting ADD COLUMN notice INTEGER NOT NULL DEFAULT 0;`,
 			`ALTER TABLE setting ADD COLUMN no_recipient INTEGER NOT NULL DEFAULT 1;`,
-			`UPDATE role SET avail_domain = '' WHERE role.avail_domain LIKE '@%';`,
-			`CREATE INDEX IF NOT EXISTS idx_email_user_id_account_id ON email(user_id, account_id);`
+			`UPDATE role SET avail_domain = '' WHERE role.avail_domain LIKE '@%';`
 		];
 
 		const promises = ADD_COLUMN_SQL_LIST.map(async (sql) => {

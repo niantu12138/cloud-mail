@@ -15,7 +15,6 @@
                  @jump="jumpContent"
                  @refresh-before="refreshBefore"
                  @right-search="rightSearch"
-                 :highlight-text="appliedSearchText"
                  :type="'all-email'"
 
     >
@@ -37,6 +36,7 @@
                 <el-option key="4" :label="$t('subject')" :value="'subject'"/>
                 <el-option key="1" :label="$t('user')" :value="'user'"/>
                 <el-option key="2" :label="$t('selectEmail')" :value="'account'"/>
+                <el-option key="5" label="隐私邮箱" :value="'privacy'"/>
               </el-select>
               <div class="search-type">
                 <span>{{ selectTitle }}</span>
@@ -135,6 +135,7 @@ const params = reactive({
   type: 'receive',
   userEmail: null,
   accountEmail: null,
+  privacyEmail: null,
   name: null,
   subject: null,
   searchType: 'name'
@@ -166,11 +167,10 @@ function closedClear() {
   clearTime.value = null
 }
 
-const appliedSearchText = computed(() => params.name || params.subject || params.userEmail || params.accountEmail || '')
-
 const selectTitle = computed(() => {
   if (params.searchType === 'user') return t('user')
   if (params.searchType === 'account') return t('selectEmail')
+  if (params.searchType === 'privacy') return '隐私邮箱'
   if (params.searchType === 'name') return t('sender')
   if (params.searchType === 'subject') return t('subject')
 })
@@ -244,6 +244,7 @@ function refreshBefore() {
   params.type = 'receive'
   params.userEmail = null
   params.accountEmail = null
+  params.privacyEmail = null
   params.name = null
   params.subject = null
   params.searchType = 'name'
@@ -253,6 +254,7 @@ function search() {
 
   params.userEmail = null
   params.accountEmail = null
+  params.privacyEmail = null
   params.name = null
   params.subject = null
 
@@ -262,6 +264,10 @@ function search() {
 
   if (params.searchType === 'account') {
     params.accountEmail = searchValue.value
+  }
+
+  if (params.searchType === 'privacy') {
+    params.privacyEmail = searchValue.value
   }
 
   if (params.searchType === 'name') {
@@ -289,7 +295,7 @@ function jumpContent(email) {
   emailStore.contentData.delType = 'physics'
   emailStore.contentData.showStar = false
   emailStore.contentData.showReply = false
-  router.push({name: 'content', params: {mailbox: 'all-mail'}})
+  router.push({name: 'content'})
 }
 
 

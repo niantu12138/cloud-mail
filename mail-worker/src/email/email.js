@@ -12,6 +12,23 @@ import userService from '../service/user-service';
 import telegramService from '../service/telegram-service';
 import aiService from '../service/ai-service';
 import webhookService from '../service/webhook-service';
+import publicInboxService from '../service/public-inbox-service';
+
+export function incomingEmailState(hasAttachments, hasAccount) {
+	if (hasAttachments) {
+		return {
+			isDel: isDel.DELETE,
+			status: emailConst.status.SAVING,
+			needsCompletion: true
+		};
+	}
+
+	return {
+		isDel: isDel.NORMAL,
+		status: hasAccount ? emailConst.status.RECEIVE : emailConst.status.NOONE,
+		needsCompletion: false
+	};
+}
 
 export async function email(message, env, ctx) {
 
@@ -71,7 +88,12 @@ export async function email(message, env, ctx) {
 			}
 		}
 
-		if (!account && noRecipient === settingConst.noRecipient.CLOSE) {
+		// A public-link address is intentionally allowed without an account. This keeps
+		// generated domain links usable even when the global catch-all switch is off.
+		const hasPublicLink = !account && noRecipient === settingConst.noRecipient.CLOSE
+			? await publicInboxService.hasLink({ env }, message.to)
+			: false;
+		if (!account && !hasPublicLink && noRecipient === settingConst.noRecipient.CLOSE) {
 			message.setReject('Recipient not found');
 			return;
 		}
@@ -105,14 +127,12 @@ export async function email(message, env, ctx) {
 
 		const toName = email.to.find(item => item.address === message.to)?.name || '';
 		const code = await aiService.extractCode({ env }, email, { aiCode, aiCodeFilter });
-		const fromAddress = email.from?.address || '';
 
 		const params = {
 			toEmail: message.to,
 			toName: toName,
-			sendEmail: fromAddress,
-			name: email.from?.name || emailUtils.getName(fromAddress),
-			senderEmail: message.from || '',
+			sendEmail: email.from.address,
+			name: email.from.name || emailUtils.getName(email.from.address),
 			subject: email.subject,
 			code,
 			content: email.html,
@@ -141,6 +161,9 @@ export async function email(message, env, ctx) {
 				cidAttachments.push(attachment);
 			}
 		}
+		const receiveState = incomingEmailState(attachments.length > 0, Boolean(account));
+		params.isDel = receiveState.isDel;
+		params.status = receiveState.status;
 
 		let emailRow = await emailService.receive({ env }, params, cidAttachments, r2Domain);
 
@@ -150,15 +173,18 @@ export async function email(message, env, ctx) {
 			attachment.accountId = emailRow.accountId;
 		});
 
-		try {
-			if (attachments.length > 0) {
+		if (receiveState.needsCompletion) {
+			try {
 				await attService.addAtt({ env }, attachments);
+			} catch (e) {
+				console.error(e);
 			}
-		} catch (e) {
-			console.error(e);
+
+			emailRow = await emailService.completeReceive({ env }, account ? emailConst.status.RECEIVE : emailConst.status.NOONE, emailRow.emailId);
 		}
 
-		emailRow = await emailService.completeReceive({ env }, account ? emailConst.status.RECEIVE : emailConst.status.NOONE, emailRow.emailId);
+		const receivedRecipients = [...new Set([message.to, ...(email.to || []).map(item => item.address)].filter(Boolean))];
+		await publicInboxService.indexPublicRecipients({ env }, emailRow.emailId, receivedRecipients);
 
 
 		if (ruleType === settingConst.ruleType.RULE) {

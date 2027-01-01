@@ -23,26 +23,12 @@ import domainUtils from '../utils/domain-uitls';
 import account from "../entity/account";
 import { att } from '../entity/att';
 import telegramService from './telegram-service';
-import webhookService from './webhook-service';
-import forwardMime from '../utils/forward-mime';
 
 const emailService = {
 
 	async list(c, params, userId) {
 
-		let {
-			emailId,
-			type,
-			accountId,
-			size,
-			timeSort,
-			allReceive,
-			full,
-			text,
-			searchType,
-			startDate,
-			endDate,
-		} = params;
+		let { emailId, type, accountId, size, timeSort, allReceive, full } = params;
 
 		size = Number(size);
 		type = Number(type);
@@ -79,29 +65,7 @@ const emailService = {
 			allReceive = accountRow.allReceive;
 		}
 
-		const filters = this.emailListFilters({
-			userId,
-			accountId,
-			type,
-			allReceive,
-			emailId,
-			timeSort,
-			text,
-			searchType,
-			startDate,
-			endDate,
-		});
-		const countFilters = this.emailListFilters({
-			userId,
-			accountId,
-			type,
-			allReceive,
-			withCursor: false,
-			text,
-			searchType,
-			startDate,
-			endDate,
-		});
+		const filters = this.emailListFilters({ userId, accountId, type, allReceive, emailId, timeSort });
 		const columns = full ? emailListColumns : emailBriefColumns;
 
 		const query = orm(c)
@@ -131,15 +95,11 @@ const emailService = {
 
 		const listQuery = query.limit(size).all();
 
-		const totalQuery = orm(c).select({ total: count() }).from(email)
-			.innerJoin(
-				account,
-				eq(account.accountId, email.accountId)
-			)
-			.where(and(...countFilters))
-			.get();
+		// 总数只用于前端显示。D1 免费额度下，刷新时反复 count 大表会快速消耗 rows_read，
+		// 所以列表刷新走游标分页，用 list.length 判断是否还有下一页。
+		const totalRow = { total: 0 };
 
-		const latestEmailQuery = orm(c).select({
+		const latestEmailQuery = full ? Promise.resolve(null) : orm(c).select({
 			emailId: email.emailId,
 			accountId: email.accountId,
 			userId: email.userId,
@@ -152,7 +112,7 @@ const emailService = {
 			))
 			.orderBy(desc(email.emailId)).limit(1).get();
 
-		let [list, totalRow, latestEmail] = await Promise.all([listQuery, totalQuery, latestEmailQuery]);
+		let [list, latestEmail] = await Promise.all([listQuery, latestEmailQuery]);
 
 		list = list.map(item => ({
 			...item,
@@ -190,19 +150,7 @@ const emailService = {
 		return list;
 	},
 
-	emailListFilters({
-		userId,
-		accountId,
-		type,
-		allReceive,
-		emailId,
-		timeSort,
-		withCursor = true,
-		text,
-		searchType,
-		startDate,
-		endDate,
-	}) {
+	emailListFilters({ userId, accountId, type, allReceive, emailId, timeSort, withCursor = true }) {
 		const conditions = [
 			eq(email.userId, userId),
 			eq(email.type, type),
@@ -215,48 +163,10 @@ const emailService = {
 		if (withCursor && emailId) {
 			conditions.push(timeSort ? gt(email.emailId, emailId) : lt(email.emailId, emailId));
 		}
-
-		if (text?.trim() && searchType) {
-			const searchText = `%${text.trim()}%`;
-
-			if (searchType === 'subject') {
-				conditions.push(sql`${email.subject} COLLATE NOCASE LIKE ${searchText}`);
-			}
-
-			if (searchType === 'content') {
-				conditions.push(
-					or(
-						sql`${email.text} COLLATE NOCASE LIKE ${searchText}`,
-						sql`${email.content} COLLATE NOCASE LIKE ${searchText}`,
-					)
-				);
-			}
-
-			if (searchType === 'sender') {
-				conditions.push(sql`${email.name} COLLATE NOCASE LIKE ${searchText}`);
-			}
-
-			if (searchType === 'senderAddress') {
-				conditions.push(sql`${email.sendEmail} COLLATE NOCASE LIKE ${searchText}`);
-			}
-
-			if (searchType === 'recipientAddress') {
-				conditions.push(sql`${email.toEmail} COLLATE NOCASE LIKE ${searchText}`);
-			}
-		}
-
-		if (startDate) {
-			conditions.push(gte(email.createTime, startDate));
-		}
-
-		if (endDate) {
-			conditions.push(lte(email.createTime, endDate));
-		}
-
 		return conditions;
 	},
 
-	allEmailListFilters({ emailId, name, subject, accountEmail, userEmail, type, timeSort, withCursor = true }) {
+	allEmailListFilters({ emailId, name, subject, accountEmail, privacyEmail, privacyEmailIds, userEmail, type, timeSort, withCursor = true }) {
 		const conditions = [];
 
 		if (type === 'send') {
@@ -286,6 +196,19 @@ const emailService = {
 					sql`${email.sendEmail} COLLATE NOCASE LIKE ${accountEmail + '%'}`,
 				)
 			);
+		}
+
+		if (privacyEmailIds) {
+			conditions.push(privacyEmailIds.length ? inArray(email.emailId, privacyEmailIds) : sql`1 = 0`);
+		} else if (privacyEmail) {
+			const normalizedPrivacyEmail = String(privacyEmail).trim().toLowerCase();
+			conditions.push(sql`(
+				${email.toEmail} = ${normalizedPrivacyEmail} COLLATE NOCASE
+				OR EXISTS (
+					SELECT 1 FROM json_each(CASE WHEN json_valid(${email.recipient}) THEN ${email.recipient} ELSE '[]' END) AS recipient_value
+					WHERE json_extract(recipient_value.value, '$.address') = ${normalizedPrivacyEmail} COLLATE NOCASE
+				)
+			)`);
 		}
 
 		if (name) {
@@ -331,8 +254,9 @@ const emailService = {
 		return orm(c).insert(email).values({ ...params }).returning().get();
 	},
 
-	// 发送入口：公共校验、参数准备、渠道选择和结果汇总。
+	//邮件发送
 	async send(c, params, userId) {
+
 		let {
 			accountId, //发送账号id
 			name, //发件人名字
@@ -439,188 +363,108 @@ const emailService = {
 
 		}
 
-		const sendParams = {
-			name,
-			accountEmail: accountRow.email,
-			receiveEmail,
-			subject,
-			text,
-			html,
-			attachments: [...imageDataList, ...attachments],
-			sendType,
-			messageId: emailRow.messageId
-		};
+		let sendResult = {};
 
-		if (imageDataList.length > 10) {
-			throw new BizError(t('imageAttLimit'));
-		}
-		if (attachments.length > 10) {
-			throw new BizError(t('attLimit'));
-		}
+		//存在站外邮箱时，如果配置了 Cloudflare Email Service 就优先使用，否则使用 Resend
+		if (!allInternal) {
 
-		const separate = params.manyType === 'divide';
-		// sendParams 用于渠道请求，saveParams 保留保存记录所需的账号、权限和附件数据。
-		const context = {
-			separate, allInternal, useCloudflareEmail, resendToken, sendParams,
-			saveParams: {
-				accountId, userId, name, subject, text, html,
-				sendEmail: accountRow.email,
-				messageId: emailRow.messageId,
-				sendType, useCloudflareEmail, roleRow, r2Domain,
-				imageDataList, attachments
-			}
-		};
-
-		// 全部站内收件人走本地投递；存在站外收件人时优先 CF，其次 Resend。
-		let deliveries;
-		if (allInternal) {
-			deliveries = this.sendInternal(c, context);
-		} else if (useCloudflareEmail) {
-			deliveries = this.sendCloudflare(c, context);
-		} else {
-			deliveries = this.sendResend(c, context);
-		}
-
-		const emailResults = [];
-		let sendError = '';
-
-		// 渠道每完成一组发送并保存记录后返回结果，后续发送失败仍保留已完成部分。
-		for await (const delivery of deliveries) {
-			if (delivery.error) {
-				sendError = delivery.error.message;
-				break;
+			if (useCloudflareEmail) {
+				sendResult = await this.sendByCloudflareEmail(c, {
+					name,
+					accountEmail: accountRow.email,
+					receiveEmail,
+					subject,
+					text,
+					html,
+					attachments: [...imageDataList, ...attachments],
+					sendType,
+					messageId: emailRow.messageId
+				});
+			} else {
+				sendResult = await this.sendByResend(resendToken, {
+					name,
+					accountEmail: accountRow.email,
+					receiveEmail,
+					subject,
+					text,
+					html,
+					attachments: [...imageDataList, ...attachments],
+					sendType,
+					messageId: emailRow.messageId
+				});
 			}
 
-			emailResults.push(...delivery.emails);
 		}
 
-		if (!separate) {
-			if (sendError) throw new BizError(sendError);
-			return emailResults;
+		const { data, error } = sendResult;
+
+
+		if (error) {
+			throw new BizError(error.message);
 		}
 
-		// 分开发送只返回尚未完成的收件人，供前端保留并重试。
-		const sentRecipients = emailResults.flatMap(item =>
-			JSON.parse(item.recipient).map(recipient => recipient.address)
-		);
-		return {
-			emails: emailResults,
-			failedRecipients: sendParams.receiveEmail.filter(address => !sentRecipients.includes(address)),
-			error: sendError
-		};
-	},
+		imageDataList = imageDataList.map(item => ({...item, contentId: `<${item.contentId}>`}))
 
-	// 站内发送：普通发送共用一条发件记录，分开发送则每人一条，再写入站内收件箱。
-	async *sendInternal(c, { separate, sendParams, saveParams }) {
-		const recipientGroups = separate
-			? sendParams.receiveEmail.map(address => [address])
-			: [sendParams.receiveEmail];
-		for (const receiveEmail of recipientGroups) {
-			const emailResult = await this.saveSentEmail(c, { ...saveParams, receiveEmail });
-			const emailRowList = await this.HandleOnSiteEmail(c, receiveEmail, emailResult, emailResult.attList);
-			await this.forwardOnSiteEmail(c, emailRowList, { sendParams: { ...sendParams, receiveEmail } });
-			yield { emails: [emailResult] };
-		}
-	},
+		//把图片标签cid标签切换会通用url
+		html = this.imgReplace(html, imageDataList, r2Domain);
 
-	// CF 发送：普通发送一次提交所有收件人，分开发送逐人调用并保存结果。
-	async *sendCloudflare(c, { separate, sendParams, saveParams }) {
-		const recipientGroups = separate
-			? sendParams.receiveEmail.map(address => [address])
-			: [sendParams.receiveEmail];
-		for (const receiveEmail of recipientGroups) {
-			let result;
-			try {
-				result = await this.sendByCloudflareEmail(c, { ...sendParams, receiveEmail });
-			} catch (error) {
-				if (!separate) throw error;
-				// 分开发送遇到渠道错误即停止，已成功的记录由入口汇总。
-				yield { error: { message: error.message } };
-				return;
-			}
-			const emailResult = await this.saveSentEmail(c, {
-				...saveParams, receiveEmail, providerId: result.data.id
-			});
-			yield { emails: [emailResult] };
-		}
-	},
+		//封装数据保存到数据库
+		const emailData = {};
+		emailData.sendEmail = accountRow.email;
+		emailData.name = name;
+		emailData.subject = subject;
+		emailData.content = html;
+		emailData.text = text;
+		emailData.accountId = accountId;
+		emailData.status = useCloudflareEmail ? emailConst.status.DELIVERED : emailConst.status.SENT;
+		emailData.type = emailConst.type.SEND;
+		emailData.userId = userId;
+		emailData.resendEmailId = data?.id;
 
-	// Resend 分开发送一次最多提交 100 封独立邮件，普通发送仍调用单封接口。
-	async *sendResend(c, { separate, resendToken, sendParams, saveParams }) {
-		if (separate && sendParams.receiveEmail.length > 100) {
-			throw new BizError(t('resendRecipientLimit'));
-		}
-		// 批量接口不支持附件，包含正文转换得到的内嵌附件。
-		if (separate && sendParams.attachments.length > 0) {
-			throw new BizError(t('resendSeparateAttachments'));
-		}
-		let result;
-		try {
-			result = separate
-				? await this.sendBatchByResend(resendToken, sendParams)
-				: await this.sendByResend(resendToken, sendParams);
-		} catch (error) {
-			if (!separate) throw error;
-			yield { error: { message: error.message } };
-			return;
-		}
-		if (result.error) {
-			yield { error: result.error };
-			return;
-		}
-		// 严格校验模式下，批量返回的邮件 ID 按提交顺序对应各收件人。
-		const items = separate
-			? sendParams.receiveEmail.map((address, index) => ({
-				receiveEmail: [address], id: result.data.data[index].id
-			}))
-			: [{ receiveEmail: sendParams.receiveEmail, id: result.data?.id }];
-		const emails = [];
-		for (const item of items) {
-			emails.push(await this.saveSentEmail(c, {
-				...saveParams, receiveEmail: item.receiveEmail, providerId: item.id
-			}));
-		}
-		yield { emails };
-	},
+		const recipient = [];
 
-	// 三个渠道共用的发件记录保存：恢复正文图片 URL、保存附件并更新发送计数。
-	async saveSentEmail(c, params) {
-		const {
-			accountId, userId, name, subject, text, html, sendEmail, receiveEmail,
-			providerId, messageId, sendType, useCloudflareEmail,
-			roleRow, r2Domain, attachments
-		} = params;
-		const imageDataList = params.imageDataList.map(item => ({
-			...item, contentId: `<${item.contentId.replace(/^<|>$/g, '')}>`
-		}));
-		const emailData = {
-			sendEmail, name, subject, text, accountId, userId,
-			content: this.imgReplace(html, imageDataList, r2Domain),
-			status: useCloudflareEmail ? emailConst.status.DELIVERED : emailConst.status.SENT,
-			type: emailConst.type.SEND,
-			resendEmailId: providerId,
-			recipient: JSON.stringify(receiveEmail.map(address => ({ address, name: '' })))
-		};
+		receiveEmail.forEach(item => {
+			recipient.push({ address: item, name: '' });
+		});
+
+		emailData.recipient = JSON.stringify(recipient);
+
 		if (sendType === 'reply') {
-			emailData.inReplyTo = messageId;
-			emailData.relation = messageId;
+			emailData.inReplyTo = emailRow.messageId;
+			emailData.relation = emailRow.messageId;
 		}
+
+		//如果权限有发送次数增加用户发送次数
 		if (roleRow.sendCount && roleRow.sendType !== 'internal') {
 			await userService.incrUserSendCount(c, receiveEmail.length, userId);
 		}
 
+		//保存到数据库并返回结果
 		const emailResult = await orm(c).insert(email).values(emailData).returning().get();
 
+		//保存内嵌附件
 		if (imageDataList.length > 0) {
+			if (imageDataList.length > 10) {
+				throw new BizError(t('imageAttLimit'));
+			}
 			await attService.saveArticleAtt(c, imageDataList, userId, accountId, emailResult.emailId);
 		}
 
+		//保存普通附件
 		if (attachments?.length > 0) {
+			if (attachments.length > 10) {
+				throw new BizError(t('attLimit'));
+			}
 			await attService.saveSendAtt(c, attachments, userId, accountId, emailResult.emailId);
 		}
 
 		const attList = await attService.selectByEmailIds(c, [emailResult.emailId]);
 		emailResult.attList = attList;
+
+		//如果全是站内接收方，直接写入数据库
+		if (allInternal) {
+			await this.HandleOnSiteEmail(c, receiveEmail, emailResult, attList);
+		}
 
 		const dateStr = dayjs().format('YYYY-MM-DD');
 		let daySendTotal = await c.env.kv.get(kvConst.SEND_DAY_COUNT + dateStr);
@@ -633,27 +477,7 @@ const emailService = {
 			await c.env.kv.put(kvConst.SEND_DAY_COUNT + dateStr, JSON.stringify(daySendTotal), { expirationTtl: 60 * 60 * 24 });
 		}
 
-		return emailResult;
-	},
-
-	// 附件已在 Resend 处理器中校验，批量接口为每位收件人构造独立邮件。
-	async sendBatchByResend(resendToken, params) {
-		const resend = new Resend(resendToken);
-		const sendForm = {
-			from: `${params.name} <${params.accountEmail}>`,
-			subject: params.subject,
-			text: params.text,
-			html: params.html
-		};
-		if (params.sendType === 'reply' && params.messageId) {
-			sendForm.headers = {
-				'in-reply-to': params.messageId,
-				'references': params.messageId
-			};
-		}
-		return resend.batch.send(params.receiveEmail.map(address => ({
-			...sendForm, to: [address]
-		})), { batchValidation: 'strict' });
+		return [ emailResult ];
 	},
 
 	async sendByCloudflareEmail(c, params) {
@@ -827,22 +651,22 @@ const emailService = {
 		const { noRecipient  } = await settingService.query(c);
 
 		//查询所有收件人账号信息
-		let accountList = await orm(c).select().from(account).where(inArray(sql`${account.email} COLLATE NOCASE`, receiveEmail)).all();
+		let accountList = await orm(c).select().from(account).where(inArray(account.email, receiveEmail)).all();
 
 		// 对于含+未精确匹配的收件人，获取基础地址账号
 		const plusEmails = receiveEmail.filter(
-			e => e.includes('+') && !accountList.some(a => a.email.toLowerCase() === e.toLowerCase())
+			e => e.includes('+') && !accountList.some(a => a.email === e)
 		);
 		const baseAccounts = [];
 		if (plusEmails.length > 0) {
 			const baseEmails = [...new Set(
 				plusEmails.map(e => emailUtils.getBaseEmail(e)).filter(Boolean)
 			)];
-			const existing = new Set(accountList.map(a => a.email.toLowerCase()));
-			const needed = baseEmails.filter(e => !existing.has(e.toLowerCase()));
+			const existing = new Set(accountList.map(a => a.email));
+			const needed = baseEmails.filter(e => !existing.has(e));
 			if (needed.length > 0) {
 				const rows = await orm(c).select().from(account)
-					.where(inArray(sql`${account.email} COLLATE NOCASE`, needed)).all();
+					.where(inArray(account.email, needed)).all();
 				baseAccounts.push(...rows);
 			}
 		}
@@ -867,12 +691,12 @@ const emailService = {
 			emailValues.toName = emailUtils.getName(email);
 			emailValues.emailId = null;
 
-			let accountRow = allAccounts.find(accountRow => accountRow.email.toLowerCase() === email.toLowerCase());
+			let accountRow = allAccounts.find(accountRow => accountRow.email === email);
 
 			// 精确匹配不到时回退到主地址（去掉 +tag）
 			if (!accountRow && email.includes('+')) {
 				const baseEmail = emailUtils.getBaseEmail(email);
-				accountRow = allAccounts.find(accountRow => accountRow.email.toLowerCase() === baseEmail.toLowerCase());
+				accountRow = allAccounts.find(accountRow => accountRow.email === baseEmail);
 			}
 
 			//如果收件人存在就把邮件信息改成收件人的
@@ -925,12 +749,10 @@ const emailService = {
 
 		//保存邮件
 		const receiveEmailList = emailDataList.filter(emailRow => emailRow.status === emailConst.status.RECEIVE || emailRow.status === emailConst.status.NOONE);
-		const emailRowList = [];
 
 		for (const emailData of receiveEmailList) {
 
 			const emailRow = await orm(c).insert(email).values(emailData).returning().get();
-			emailRowList.push(emailRow);
 
 			//设置附件保存
 			for (const attRow of attList) {
@@ -957,58 +779,6 @@ const emailService = {
 		}
 
 		await orm(c).update(email).set({ status, message: message }).where(eq(email.emailId, sendEmailData.emailId)).run();
-
-		return emailRowList;
-	},
-
-	//站内邮件不经过 email 事件，在这里按转发规则推送
-	async forwardOnSiteEmail(c, emailRowList, { sendParams }) {
-
-		const { tgBotStatus, tgChatId, forwardStatus, forwardEmail, webhookStatus, webhookUrl, webhookRetry, webhookSecret, ruleEmail, ruleType } = await settingService.query(c);
-
-		if (ruleType === settingConst.ruleType.RULE) {
-			const emails = ruleEmail.split(',');
-			emailRowList = emailRowList.filter(emailRow => emails.includes(emailRow.toEmail));
-		}
-
-		for (const emailRow of emailRowList) {
-
-			//转发到TG
-			if (tgBotStatus === settingConst.tgBotStatus.OPEN && tgChatId) {
-				await telegramService.sendEmailToBot(c, emailRow);
-			}
-
-			//转发到 Webhook
-			if (webhookStatus === settingConst.webhookStatus.OPEN && webhookUrl) {
-				await webhookService.sendEmail(c, emailRow, webhookUrl, webhookRetry, webhookSecret);
-			}
-
-		}
-
-		//转发到其他邮箱。发件人用站内实际发件人，信头收件人保留原收件人，信封送到已验证地址。
-		if (forwardStatus === settingConst.forwardStatus.OPEN && forwardEmail && emailRowList.length > 0) {
-
-			const addresses = forwardEmail.split(',').map(address => address.trim()).filter(Boolean);
-			const params = {
-				...sendParams,
-				attachments: await this.toCloudflareAttachments(sendParams.attachments || []),
-				receiveEmail: emailRowList.map(row => ({ address: row.toEmail, name: row.toName || '' })).filter(item => item.address)
-			};
-
-			await Promise.all(addresses.map(async address => {
-
-				try {
-					const result = await forwardMime.send(c.env.forward, params, address);
-					if (result?.error) {
-						console.error(`转发邮箱 ${address} 失败：`, result.error);
-					}
-				} catch (e) {
-					console.error(`转发邮箱 ${address} 失败：`, e);
-				}
-
-			}));
-
-		}
 
 	},
 
@@ -1135,7 +905,7 @@ const emailService = {
 
 	async allList(c, params) {
 
-		let { emailId, size, name, subject, accountEmail, userEmail, type, timeSort, full } = params;
+		let { emailId, size, name, subject, accountEmail, privacyEmail, userEmail, type, timeSort, full } = params;
 
 		size = Number(size);
 		emailId = Number(emailId) || 0;
@@ -1160,24 +930,40 @@ const emailService = {
 
 		full = full === 1;
 
-		const filters = this.allEmailListFilters({ emailId, name, subject, accountEmail, userEmail, type, timeSort });
-		const countFilters = this.allEmailListFilters({ emailId, name, subject, accountEmail, userEmail, type, timeSort, withCursor: false });
+		// Public-link recipients retain an index, while other privacy-mailbox searches
+		// fall back to the envelope and parsed recipient list to preserve results.
+		let privacyEmailIds = null;
+		if (privacyEmail) {
+			const normalizedPrivacyEmail = String(privacyEmail).trim().toLowerCase();
+			const link = await c.env.db.prepare('SELECT 1 FROM public_inbox_link WHERE alias = ?').bind(normalizedPrivacyEmail).first();
+			const cursorCondition = emailId ? ` AND e.email_id ${timeSort ? '>' : '<'} ?` : '';
+			const privacyRows = link
+				? await c.env.db.prepare(`SELECT e.email_id
+					FROM email_recipient_index r
+					CROSS JOIN email e ON e.email_id = r.email_id
+					WHERE r.recipient = ? COLLATE NOCASE AND e.type = 0 AND e.is_del = 0${cursorCondition}
+					ORDER BY e.email_id ${timeSort ? 'ASC' : 'DESC'} LIMIT ?`)
+					.bind(normalizedPrivacyEmail, ...(emailId ? [emailId] : []), size).all()
+				: await c.env.db.prepare(`SELECT e.email_id
+					FROM email e
+					WHERE e.type = 0 AND e.is_del = 0 AND (
+						e.to_email = ? COLLATE NOCASE OR EXISTS (
+							SELECT 1 FROM json_each(CASE WHEN json_valid(e.recipient) THEN e.recipient ELSE '[]' END) AS recipient_value
+							WHERE json_extract(recipient_value.value, '$.address') = ? COLLATE NOCASE
+						)
+					)${cursorCondition}
+					ORDER BY e.email_id ${timeSort ? 'ASC' : 'DESC'} LIMIT ?`)
+					.bind(normalizedPrivacyEmail, normalizedPrivacyEmail, ...(emailId ? [emailId] : []), size).all();
+			privacyEmailIds = (privacyRows.results || []).map(row => Number(row.email_id)).filter(Number.isFinite);
+		}
+
+		const filters = this.allEmailListFilters({ emailId, name, subject, accountEmail, privacyEmail: null, privacyEmailIds, userEmail, type, timeSort });
 		const columns = full ? emailListColumns : emailBriefColumns;
 
 		const query = orm(c).select({ ...columns, userEmail: user.email })
 			.from(email)
 			.leftJoin(user, eq(email.userId, user.userId))
 			.where(and(...filters));
-
-		// count 不搜用户时无需 join user
-		const queryCount = userEmail
-			? orm(c).select({ total: count() })
-				.from(email)
-				.leftJoin(user, eq(email.userId, user.userId))
-				.where(and(...countFilters))
-			: orm(c).select({ total: count() })
-				.from(email)
-				.where(and(...countFilters));
 
 		if (timeSort) {
 			query.orderBy(asc(email.emailId));
@@ -1186,8 +972,8 @@ const emailService = {
 		}
 
 		const listQuery = query.limit(size).all();
-		const totalQuery = queryCount.get();
-		const latestEmailQuery = orm(c).select({
+		const totalRow = { total: 0 };
+		const latestEmailQuery = full ? Promise.resolve(null) : orm(c).select({
 			emailId: email.emailId,
 			accountId: email.accountId,
 			userId: email.userId,
@@ -1195,7 +981,7 @@ const emailService = {
 			.where(eq(email.type, emailConst.type.RECEIVE))
 			.orderBy(desc(email.emailId)).limit(1).get();
 
-		let [list, totalRow, latestEmail] = await Promise.all([listQuery, totalQuery, latestEmailQuery]);
+		let [list, latestEmail] = await Promise.all([listQuery, latestEmailQuery]);
 
 		if (full) {
 			await this.emailAddAtt(c, list);
@@ -1295,7 +1081,7 @@ const emailService = {
 			const rows = await orm(c)
 				.select({ userId: user.userId })
 				.from(user)
-				.where(sql`${user.email} COLLATE NOCASE IN (${sql.join(excludeEmails.map(email => sql`${email}`), sql`, `)})`)
+				.where(sql`lower(${user.email}) IN (${sql.join(excludeEmails.map(email => sql`${email.toLowerCase()}`), sql`, `)})`)
 				.all();
 			excludeUserIds = rows.map(row => row.userId);
 		}

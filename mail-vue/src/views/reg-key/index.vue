@@ -215,12 +215,8 @@ function formatUserCreateTime(regKey) {
 
 }
 
-function toExpireUtc(expireTime) {
-  return dayjs(expireTime).add(1, 'day').startOf('day').utc().format('YYYY-MM-DD HH:mm:ss')
-}
-
 function formatExpireTime(expireTime) {
-  const expireDate = tzDayjs(expireTime).subtract(1, 'second');
+  const expireDate = tzDayjs(expireTime);
   const currentYear = dayjs().year();
   const expireYear = expireDate.year();
 
@@ -351,7 +347,7 @@ function submit() {
   }
 
   addLoading.value = true
-  regKeyAdd({...addForm, expireTime: toExpireUtc(addForm.expireTime)}).then(() => {
+  regKeyAdd(addForm).then(() => {
     showAdd.value = false
     resetForm()
     ElMessage({

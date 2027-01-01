@@ -270,6 +270,19 @@
                   </el-button>
                 </div>
               </div>
+              <div class="setting-item">
+                <div>
+                  <span>公开收件链接</span>
+                  <el-tooltip effect="dark" content="批量粘贴隐藏邮箱，生成“邮箱----收件链接”。链接仅展示该隐藏邮箱收到的邮件。">
+                    <Icon class="warning" icon="fe:warning" width="18" height="18"/>
+                  </el-tooltip>
+                </div>
+                <div>
+                  <el-button class="opt-button" size="small" type="primary" @click="publicInboxShow = true">
+                    <Icon icon="fluent:settings-48-regular" width="18" height="18"/>
+                  </el-button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -277,6 +290,20 @@
           <div class="settings-card">
             <div class="card-title">{{ $t('oss') }}</div>
             <div class="card-content">
+              <div class="r2domain-item">
+                <div>
+                  <span>{{ $t('osDomain') }}</span>
+                  <el-tooltip effect="dark" :content="$t('ossDomainDesc')">
+                    <Icon class="warning" icon="fe:warning" width="18" height="18"/>
+                  </el-tooltip>
+                </div>
+                <div class="r2domain">
+                  <span>{{ setting.r2Domain || '' }}</span>
+                  <el-button class="opt-button" size="small" type="primary" @click="r2DomainShow = true">
+                    <Icon icon="lsicon:edit-outline" width="16" height="16"/>
+                  </el-button>
+                </div>
+              </div>
               <div class="setting-item">
                 <div>
                   <span>{{ $t('s3Configuration') }}</span>
@@ -343,7 +370,7 @@
                 </div>
               </div>
               <div class="setting-item">
-                <div><span>Site key</span></div>
+                <div><span>Site Key</span></div>
                 <div class="bot-verify">
                   <span>{{ setting.siteKey }}</span>
                   <el-button class="opt-button" size="small" type="primary" @click="turnstileShow = true">
@@ -352,7 +379,7 @@
                 </div>
               </div>
               <div class="setting-item">
-                <div><span>Secret key</span></div>
+                <div><span>Secret Key</span></div>
                 <div class="bot-verify">
                   <span> {{ setting.secretKey }} </span>
                   <el-button class="opt-button" size="small" type="primary" @click="turnstileShow = true">
@@ -460,7 +487,7 @@
               </div>
               <div class="concerning-item">
                 <span>{{ $t('support') }} : </span>
-                <el-button @click="jump('https://docs.skymail.ink/support.html')">
+                <el-button @click="jump('https://doc.skymail.ink/support.html')">
                   {{ t('supportDesc') }}
                   <template #icon>
                     <Icon color="#79D6B5" icon="simple-icons:buymeacoffee" width="20" height="20"/>
@@ -469,7 +496,7 @@
               </div>
               <div class="concerning-item">
                 <span>{{ $t('help') }} : </span>
-                <el-button @click="jump('https://docs.skymail.ink')">
+                <el-button @click="jump('https://doc.skymail.ink')">
                   {{ t('document') }}
                   <template #icon>
                     <Icon color="#79D6B5" icon="fluent-color:document-32" width="18" height="18"/>
@@ -502,11 +529,18 @@
           <el-button type="primary" :loading="settingLoading" @click="saveResendToken">{{ $t('save') }}</el-button>
         </form>
       </el-dialog>
+      <el-dialog v-model="r2DomainShow" :title="$t('addOsDomain')" width="340"
+                 @closed="r2DomainInput = setting.r2Domain">
+        <form @submit.prevent>
+          <el-input type="text" :placeholder="$t('domainDesc')" v-model="r2DomainInput" @keyup.enter="saveR2domain"/>
+          <el-button type="primary" :loading="settingLoading" @click="saveR2domain">{{ $t('save') }}</el-button>
+        </form>
+      </el-dialog>
       <el-dialog v-model="turnstileShow" :title="$t('addTurnstileSecret')" width="340"
                  @closed="turnstileForm.secretKey = '';turnstileForm.siteKey = ''">
         <form @submit.prevent>
-          <el-input type="text" placeholder="Site key" v-model="turnstileForm.siteKey" @keyup.enter="saveTurnstileKey"/>
-          <el-input type="text" style="margin-top: 15px" placeholder="Secret key" v-model="turnstileForm.secretKey" @keyup.enter="saveTurnstileKey"/>
+          <el-input type="text" placeholder="Site Key" v-model="turnstileForm.siteKey" @keyup.enter="saveTurnstileKey"/>
+          <el-input type="text" style="margin-top: 15px" placeholder="Secret Key" v-model="turnstileForm.secretKey" @keyup.enter="saveTurnstileKey"/>
           <el-button type="primary" :loading="settingLoading" @click="saveTurnstileKey">{{ $t('save') }}</el-button>
         </form>
       </el-dialog>
@@ -689,6 +723,46 @@ Authorization: &lt;secret&gt;</pre>
           </div>
         </template>
       </el-dialog>
+      <el-dialog v-model="publicInboxShow" class="forward-dialog" :close-on-click-modal="!domainInboxGenerateLoading" :close-on-press-escape="!domainInboxGenerateLoading" :show-close="!domainInboxGenerateLoading">
+        <template #header>
+          <div class="forward-head"><span class="forward-set-title">公开收件链接</span></div>
+        </template>
+        <div class="forward-set-body">
+          <el-input v-model="publicInboxInput" type="textarea" :rows="8"
+                    placeholder="粘贴工作台“筛选导出 MMA”的内容，或每行一个隐藏邮箱"></el-input>
+          <el-input v-if="publicInboxOutput" v-model="publicInboxOutput" type="textarea" :rows="8" readonly
+                    style="margin-top: 12px"></el-input>
+        </div>
+        <template #footer>
+          <div class="dialog-footer">
+            <el-button v-if="publicInboxOutput" @click="copyPublicInboxLinks">复制结果</el-button>
+            <el-button type="primary" plain :disabled="publicInboxLoading || domainInboxGenerateLoading" @click="domainInboxGenerateShow = true">生成域名邮箱链接</el-button>
+            <el-button :loading="publicInboxLoading" :disabled="domainInboxGenerateLoading" type="primary" @click="createPublicInboxLinks">生成链接</el-button>
+          </div>
+        </template>
+      </el-dialog>
+      <el-dialog v-model="domainInboxGenerateShow" title="生成域名邮箱链接" width="460px" append-to-body :close-on-click-modal="!domainInboxGenerateLoading" :close-on-press-escape="!domainInboxGenerateLoading" :show-close="!domainInboxGenerateLoading">
+        <div class="forward-set-body">
+          <el-form label-position="top">
+            <el-form-item label="域名">
+              <el-select v-model="domainInboxGenerateDomain" :disabled="domainInboxGenerateLoading" placeholder="选择已配置域名" style="width: 100%">
+                <el-option v-for="domain in configuredDomainOptions" :key="domain" :label="domain" :value="domain" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="生成数量">
+              <el-input-number v-model="domainInboxGenerateCount" :disabled="domainInboxGenerateLoading" :min="1" controls-position="right" style="width: 100%" />
+            </el-form-item>
+          </el-form>
+          <div class="public-inbox-generate-tip">只生成公开收件链接，不创建邮箱账号；邮件会直接通过链接接收。</div>
+          <div v-if="domainInboxGenerateProgress" role="status">{{ domainInboxGenerateProgress }}</div>
+        </div>
+        <template #footer>
+          <div class="dialog-footer">
+            <el-button :disabled="domainInboxGenerateLoading" @click="domainInboxGenerateShow = false">取消</el-button>
+            <el-button :loading="domainInboxGenerateLoading" type="primary" @click="generateDomainMailboxLinks">生成链接</el-button>
+          </div>
+        </template>
+      </el-dialog>
       <el-dialog
           v-model="forwardRulesShow"
           class="forward-dialog"
@@ -818,9 +892,9 @@ Authorization: &lt;secret&gt;</pre>
           <el-input class="dialog-input" type="text" placeholder="Bucket" v-model="s3.bucket" @keyup.enter="saveS3"/>
           <el-input class="dialog-input" type="text" placeholder="Endpoint" v-model="s3.endpoint" @keyup.enter="saveS3"/>
           <el-input class="dialog-input" type="text" placeholder="Region" v-model="s3.region" @keyup.enter="saveS3"/>
-          <el-input class="dialog-input" type="text" :placeholder="setting.s3AccessKey || 'Access key'"
+          <el-input class="dialog-input" type="text" :placeholder="setting.s3AccessKey || 'Access Key'"
                     v-model="s3.s3AccessKey" @keyup.enter="saveS3"/>
-          <el-input style="margin-bottom: 10px" type="text" :placeholder="setting.s3SecretKey || 'Secret key'" v-model="s3.s3SecretKey" @keyup.enter="saveS3"/>
+          <el-input style="margin-bottom: 10px" type="text" :placeholder="setting.s3SecretKey || 'Secret Key'" v-model="s3.s3SecretKey" @keyup.enter="saveS3"/>
           <div class="force-path-style">
             <div class="force-path-style-left">
               <span>ForcePathStyle</span>
@@ -912,7 +986,7 @@ Authorization: &lt;secret&gt;</pre>
 
 <script setup>
 import {computed, defineOptions, nextTick, reactive, ref} from "vue";
-import {deleteBackground, setBackground, setBlackList, settingQuery, settingSet} from "@/request/setting.js";
+import {deleteBackground, setBackground, setBlackList, settingQuery, settingSet, createPublicInboxLinks as requestPublicInboxLinks, generateMailboxLinks as requestGenerateMailboxLinks} from "@/request/setting.js";
 import {useSettingStore} from "@/store/setting.js";
 import {useUiStore} from "@/store/ui.js";
 import {useUserStore} from "@/store/user.js";
@@ -932,7 +1006,7 @@ defineOptions({
   name: 'sys-setting'
 })
 
-const currentVersion = 'v3.4.0'
+const currentVersion = 'v3.3.0'
 const hasUpdate = ref(false)
 let getUpdateErrorCount = 1;
 const {t, locale} = useI18n();
@@ -947,11 +1021,24 @@ const resendTokenFormShow = ref(false)
 const blackFormShow = ref(false)
 const autoCleanShow = ref(false)
 const aiCodeFilterShow = ref(false)
+const r2DomainShow = ref(false)
 const turnstileShow = ref(false)
 const tgSettingShow = ref(false)
 const noticePopupShow = ref(false)
 const thirdEmailShow = ref(false)
 const webhookShow = ref(false)
+const publicInboxShow = ref(false)
+const publicInboxInput = ref('')
+const publicInboxOutput = ref('')
+const publicInboxLoading = ref(false)
+const domainInboxGenerateShow = ref(false)
+const domainInboxGenerateDomain = ref('')
+const domainInboxGenerateCount = ref(1)
+const domainInboxGenerateLoading = ref(false)
+const domainInboxGenerateProgress = ref('')
+const configuredDomainOptions = computed(() => (settingStore.domainList || [])
+  .map(domain => String(domain).replace(/^@/, '').trim())
+  .filter(Boolean))
 const forwardRulesShow = ref(false)
 const emailPrefixShow = ref(false)
 const showResendList = ref(false)
@@ -961,6 +1048,7 @@ const {settings: setting} = storeToRefs(settingStore);
 const editTitle = ref('')
 const settingLoading = ref(false)
 const clearS3Loading = ref(false)
+const r2DomainInput = ref('')
 const loginOpacity = ref(0)
 const minEmailPrefix = ref(0)
 const emailPrefixFilter = ref([])
@@ -1085,11 +1173,13 @@ function getSettings() {
     setting.value = settingData
     settingStore.domainList = settingData.domainList;
     resendTokenForm.domain = setting.value.domainList[0]
+    domainInboxGenerateDomain.value = configuredDomainOptions.value[0] || ''
     loginOpacity.value = setting.value.loginOpacity
     minEmailPrefix.value = setting.value.minEmailPrefix
     firstLoading.value = false
     backgroundUrl.value = setting.value.background?.startsWith('http') ? setting.value.background : ''
     editTitle.value = setting.value.title
+    r2DomainInput.value = setting.value.r2Domain
     addVerifyCount.value = setting.value.addVerifyCount
     regVerifyCount.value = setting.value.regVerifyCount
     resetNoticeForm()
@@ -1103,6 +1193,71 @@ function getSettings() {
   })
 }
 
+async function createPublicInboxLinks() {
+  if (publicInboxLoading.value || domainInboxGenerateLoading.value) return
+  const aliases = [...new Set(publicInboxInput.value.split(/[\n,]+/)
+    .map(item => item.split('----')[0].trim().toLowerCase()).filter(Boolean))]
+  if (!aliases.length) {
+    ElMessage.warning('请先填写隐藏邮箱')
+    return
+  }
+  publicInboxLoading.value = true
+  publicInboxOutput.value = ''
+  try {
+    const links = []
+    const batchSize = 100
+    for (let offset = 0; offset < aliases.length; offset += batchSize) {
+      const batch = aliases.slice(offset, offset + batchSize)
+      const data = await requestPublicInboxLinks(batch)
+      links.push(...(data.links || []))
+      publicInboxOutput.value = links.map(item => `${item.alias}----${item.url}`).join('\n')
+    }
+    ElMessage.success(`已生成 ${links.length} 条收件链接`)
+  } finally {
+    publicInboxLoading.value = false
+  }
+}
+
+async function generateDomainMailboxLinks() {
+  if (domainInboxGenerateLoading.value || publicInboxLoading.value) return
+  const count = Number(domainInboxGenerateCount.value)
+  const domain = domainInboxGenerateDomain.value
+  if (!domainInboxGenerateDomain.value) {
+    ElMessage.warning('请选择已配置域名')
+    return
+  }
+  if (!Number.isSafeInteger(count) || count < 1) {
+    ElMessage.warning('生成数量必须是大于 0 的整数')
+    return
+  }
+  domainInboxGenerateLoading.value = true
+  domainInboxGenerateProgress.value = `已生成 0 / ${count} 条`
+  const links = []
+  try {
+    for (let offset = 0; offset < count; offset += 100) {
+      const batchCount = Math.min(100, count - offset)
+      const data = await requestGenerateMailboxLinks(batchCount, domain)
+      if (!Array.isArray(data.links) || data.links.length !== batchCount) {
+        throw new Error('返回的链接数量与本批数量不一致')
+      }
+      links.push(...data.links)
+      publicInboxOutput.value = links.map(item => `${item.alias}----${item.url}`).join('\n')
+      domainInboxGenerateProgress.value = `已生成 ${links.length} / ${count} 条`
+    }
+    domainInboxGenerateShow.value = false
+    ElMessage.success(`已创建 ${links.length} 个邮箱和收件链接`)
+  } catch (error) {
+    domainInboxGenerateProgress.value = `生成中断；已完成 ${links.length} / ${count} 条，已完成结果保留在公开收件链接窗口。失败批次请先核对账号后再重试。`
+    ElMessage.warning(domainInboxGenerateProgress.value)
+  } finally {
+    domainInboxGenerateLoading.value = false
+  }
+}
+
+async function copyPublicInboxLinks() {
+  await navigator.clipboard.writeText(publicInboxOutput.value)
+  ElMessage.success('已复制')
+}
 
 function openNoticePopup() {
   uiStore.showNotice()
@@ -1615,6 +1770,11 @@ function openCut() {
   }
 }
 
+function saveR2domain() {
+  const settingForm = {r2Domain: r2DomainInput.value}
+  editSetting(settingForm)
+}
+
 function openResendForm() {
   resendTokenFormShow.value = true
 }
@@ -1701,6 +1861,7 @@ function editSetting(settingForm, refreshStatus = true) {
       getSettings()
     }
     editTitleShow.value = false
+    r2DomainShow.value = false
     resendTokenFormShow.value = false
     turnstileShow.value = false
     tgSettingShow.value = false
@@ -1856,6 +2017,21 @@ function editSetting(settingForm, refreshStatus = true) {
   min-width: 22px;
   flex-shrink: 0;
   margin-right: 2px;
+}
+
+.r2domain-item {
+  display: flex;
+  gap: 10px;
+  > div:first-child {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  > div:last-child {
+    flex: 1;
+    text-align: right;
+  }
 }
 
 .title-icon.warning {
@@ -2232,6 +2408,19 @@ form .el-button {
   height: 28px;
 }
 
+.public-inbox-history-query {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.public-inbox-history-query .el-input {
+  flex: 1;
+}
+
+.public-inbox-history-table {
+  margin-top: 12px;
+}
 
 :deep(.el-button--small) {
   margin-top: 2px !important;
